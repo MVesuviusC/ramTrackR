@@ -65,6 +65,7 @@ setMethod(
         y = "Memory Usage (GB)",
         title = "RAM Usage Over Time"
       ) +
+      ggplot2::scale_x_datetime(date_labels = "%H:%M:%S") +
       ggplot2::theme_minimal() +
       ggplot2::theme(
         plot.title = ggplot2::element_text(
