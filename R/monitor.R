@@ -229,6 +229,8 @@ start_monitoring <- function(
     if (is.null(pid)) {
       pid <- Sys.getpid()
     }
+    # ps::ps_handle() requires an integer, but users often pass e.g. 1234
+    pid <- as.integer(pid)
     if (!ps::ps_is_running(ps::ps_handle(pid))) {
       stop("Target PID is not running.")
     }

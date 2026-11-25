@@ -194,3 +194,10 @@ test_that("start_monitoring by pid records pid and NA process_name", {
   expect_true(is.na(monitor@process_name))
   expect_error(start_monitoring(process_name = c("a", "b")))
 })
+
+test_that("start_monitoring accepts a non-integer numeric pid", {
+  monitor <- start_monitoring(pid = as.numeric(Sys.getpid()), interval = 0.25)
+  on.exit(stop_monitoring(monitor, cleanup = TRUE), add = TRUE)
+  Sys.sleep(1)
+  expect_true(get_current_ram_usage(monitor) > 0)
+})
