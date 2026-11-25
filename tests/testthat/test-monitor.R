@@ -147,6 +147,41 @@ test_that("monitor_bg_routine stops when a single PID is gone", {
   expect_equal(nrow(read.csv(data_path)), 0)
 })
 
+test_that("monitor_bg_routine stops when the parent session exits", {
+  data_path <- tempfile(fileext = ".csv")
+  on.exit(unlink(data_path), add = TRUE)
+
+  parent <- callr::r_bg(function() Sys.sleep(1))
+  on.exit(parent$kill(), add = TRUE)
+
+  start <- Sys.time()
+  monitor_bg_routine(
+    pid = NA_real_,
+    process_name = "fake_proc",
+    interval = 0.1,
+    data_path = data_path,
+    parent_pid = parent$get_pid(),
+    find_pids = function(process_name) 1L,
+    measure_rss = function(pids) 100
+  )
+  # Returned on its own after the "parent" exited, not via an error
+  expect_lt(as.numeric(difftime(Sys.time(), start, units = "secs")), 10)
+  expect_false(file.exists(sub("\\.csv$", ".log", data_path)))
+  expect_gt(nrow(read.csv(data_path)), 0)
+
+  # An already-dead parent means nothing is recorded
+  monitor_bg_routine(
+    pid = NA_real_,
+    process_name = "fake_proc",
+    interval = 0,
+    data_path = data_path,
+    parent_pid = 999999,
+    find_pids = function(process_name) 1L,
+    measure_rss = function(pids) 100
+  )
+  expect_equal(nrow(read.csv(data_path)), 0)
+})
+
 test_that("start_monitoring by process_name sums all matching processes", {
   skip_on_cran()
   skip_on_os("windows")

@@ -128,11 +128,14 @@ detach_env <- function(f) {
 #' the set of matching processes owned by the current user is refreshed on
 #' every poll and their RSS is summed, so processes started after monitoring
 #' began are included. Monitoring ends when no matching processes remain.
+#' Polling always ends if the `parent_pid` session exits.
 #'
 #' @param pid Target Process ID (ignored when `process_name` is given)
 #' @param process_name Optional process name to monitor
 #' @param interval Polling interval
 #' @param data_path Output file path
+#' @param parent_pid Optional PID of the R session that started the monitor;
+#'   polling stops if it exits so an orphaned monitor does not run forever
 #' @param find_pids Function mapping a process name to PIDs
 #' @param measure_rss Function mapping PIDs to total RSS in bytes (`NA` when
 #'   none are running)
@@ -142,6 +145,7 @@ monitor_bg_routine <- function(
   process_name = NULL,
   interval,
   data_path,
+  parent_pid = NULL,
   find_pids = find_user_pids,
   measure_rss = total_rss
 ) {
@@ -153,15 +157,24 @@ monitor_bg_routine <- function(
     file = data_path,
     row.names = FALSE
   )
+  parent <- NULL
   running <- TRUE
+  if (!is.null(parent_pid)) {
+    # A handle (not a bare PID) guards against the PID being reused
+    parent <- tryCatch(
+      ps::ps_handle(as.integer(parent_pid)),
+      error = function(e) NULL
+    )
+    running <- !is.null(parent)
+  }
   while (running) {
     tryCatch(
       {
         pids <- if (is.null(process_name)) pid else find_pids(process_name)
         mem <- if (length(pids) == 0) NA_real_ else measure_rss(pids)
-        if (is.na(mem)) {
-          running <- FALSE
-        } else {
+        parent_alive <- is.null(parent) || ps::ps_is_running(parent)
+        running <- parent_alive && !is.na(mem)
+        if (running) {
           mem_row <- data.frame(
             timestamp = as.numeric(Sys.time()),
             memory_bytes = mem
@@ -261,6 +274,7 @@ start_monitoring <- function(
       process_name = process_name,
       interval = interval,
       data_path = data_path,
+      parent_pid = Sys.getpid(),
       find_pids = detach_env(find_user_pids),
       measure_rss = detach_env(total_rss)
     )
