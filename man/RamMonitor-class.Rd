@@ -11,7 +11,11 @@ An S4 class to manage the state of a RAM monitoring process.
 \section{Slots}{
 
 \describe{
-\item{\code{pid}}{Numeric. The process ID being monitored.}
+\item{\code{pid}}{Numeric. The process ID being monitored, or \code{NA} when
+monitoring by process name.}
+
+\item{\code{process_name}}{Character. The process name being monitored, or \code{NA}
+when monitoring a single PID.}
 
 \item{\code{process}}{Environment. Holds the background process handle.}
 

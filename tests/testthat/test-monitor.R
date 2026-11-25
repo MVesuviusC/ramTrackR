@@ -65,3 +65,132 @@ test_that("RamMonitor S4 generic dispatch works", {
   expect_error(stop_monitoring("not a monitor"))
   expect_error(plot_ram_usage(list()))
 })
+
+test_that("find_user_pids only returns the current user's matching processes", {
+  self_name <- ps::ps_name(ps::ps_handle())
+  me <- ps::ps_username()
+
+  pids <- find_user_pids(self_name)
+  expect_true(Sys.getpid() %in% pids)
+
+  # Every match is owned by the current user
+  owners <- vapply(
+    pids,
+    function(p) {
+      tryCatch(ps::ps_username(ps::ps_handle(p)), error = function(e) me)
+    },
+    character(1)
+  )
+  expect_true(all(owners == me))
+
+  # Other users' processes are excluded
+  expect_length(find_user_pids(self_name, user = "no_such_user_xyz"), 0)
+  expect_length(find_user_pids("non_existent_process_xyz"), 0)
+})
+
+test_that("total_rss sums processes and skips ones that are gone", {
+  self_rss <- total_rss(Sys.getpid())
+  expect_true(is.numeric(self_rss) && self_rss > 0)
+
+  # A PID that does not exist is skipped rather than failing
+  expect_true(is.na(total_rss(999999)))
+  expect_true(is.na(total_rss(integer(0))))
+  expect_true(!is.na(total_rss(c(Sys.getpid(), 999999))))
+
+  # Summing two live processes is larger than either one alone
+  child <- callr::r_bg(function() Sys.sleep(10))
+  on.exit(child$kill(), add = TRUE)
+  Sys.sleep(0.5)
+  child_rss <- total_rss(child$get_pid())
+  both_rss <- total_rss(c(Sys.getpid(), child$get_pid()))
+  expect_gt(both_rss, max(self_rss, child_rss) * 0.9)
+  expect_gt(both_rss, child_rss)
+})
+
+test_that("monitor_bg_routine sums all matches and re-scans each poll", {
+  data_path <- tempfile(fileext = ".csv")
+  on.exit(unlink(data_path), add = TRUE)
+
+  # Simulate a process set that changes over time and then disappears
+  scans <- list(c(1L, 2L), c(1L, 2L, 3L), 3L, integer(0))
+  i <- 0
+  fake_find <- function(process_name) {
+    expect_equal(process_name, "fake_proc")
+    i <<- i + 1
+    scans[[i]]
+  }
+  fake_rss <- function(pids) 100 * length(pids)
+
+  monitor_bg_routine(
+    pid = NA_real_,
+    process_name = "fake_proc",
+    interval = 0,
+    data_path = data_path,
+    find_pids = fake_find,
+    measure_rss = fake_rss
+  )
+
+  ram_data <- read.csv(data_path)
+  expect_equal(ram_data$memory_bytes, c(200, 300, 100))
+  expect_equal(i, 4)
+})
+
+test_that("monitor_bg_routine stops when a single PID is gone", {
+  data_path <- tempfile(fileext = ".csv")
+  on.exit(unlink(data_path), add = TRUE)
+
+  monitor_bg_routine(
+    pid = 999999,
+    interval = 0,
+    data_path = data_path
+  )
+  expect_equal(nrow(read.csv(data_path)), 0)
+})
+
+test_that("start_monitoring by process_name sums all matching processes", {
+  skip_on_cran()
+  skip_on_os("windows")
+  sleep_bin <- Sys.which("sleep")
+  skip_if(!nzchar(sleep_bin), "sleep binary not available")
+
+  # Copy sleep under a unique name (<= 15 chars, the Linux comm limit) so no
+  # unrelated processes match
+  proc_name <- paste0(
+    "rtk",
+    paste(sample(c(letters, 0:9), 8, replace = TRUE), collapse = "")
+  )
+  bin_dir <- tempfile("rtk_bin")
+  dir.create(bin_dir)
+  on.exit(unlink(bin_dir, recursive = TRUE), add = TRUE)
+  proc_bin <- file.path(bin_dir, proc_name)
+  file.copy(sleep_bin, proc_bin)
+  Sys.chmod(proc_bin, "755")
+
+  system2(proc_bin, "5", wait = FALSE)
+  system2(proc_bin, "5", wait = FALSE)
+  Sys.sleep(0.5)
+  pids <- find_user_pids(proc_name)
+  expect_length(pids, 2)
+  single_rss <- min(vapply(pids, total_rss, numeric(1)))
+
+  monitor <- start_monitoring(process_name = proc_name, interval = 0.25)
+  on.exit(stop_monitoring(monitor, cleanup = TRUE), add = TRUE)
+  expect_true(is.na(monitor@pid))
+  expect_equal(monitor@process_name, proc_name)
+
+  Sys.sleep(1.5)
+  # Both processes are counted, not just the first match
+  expect_gt(get_max_ram_usage(monitor) * 1024^3, single_rss * 1.5)
+
+  # Monitoring ends on its own once every matching process has exited
+  Sys.sleep(5)
+  expect_false(monitor@process$px$is_alive())
+})
+
+test_that("start_monitoring by pid records pid and NA process_name", {
+  monitor <- start_monitoring(interval = 0.5)
+  on.exit(stop_monitoring(monitor, cleanup = TRUE), add = TRUE)
+  expect_equal(monitor@pid, Sys.getpid())
+  expect_true(is.na(monitor@process_name))
+  expect_error(start_monitoring(process_name = c("a", "b")))
+})

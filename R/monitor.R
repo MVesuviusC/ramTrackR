@@ -5,7 +5,10 @@ NULL
 #' RamMonitor S4 Class
 #'
 #' An S4 class to manage the state of a RAM monitoring process.
-#' @slot pid Numeric. The process ID being monitored.
+#' @slot pid Numeric. The process ID being monitored, or `NA` when
+#'   monitoring by process name.
+#' @slot process_name Character. The process name being monitored, or `NA`
+#'   when monitoring a single PID.
 #' @slot process Environment. Holds the background process handle.
 #' @slot data_path Character. Path to the CSV data file.
 #' @slot bookmarks Environment. Stores named timestamps as bookmarks.
@@ -14,6 +17,7 @@ RamMonitor <- setClass(
   "RamMonitor",
   slots = c(
     pid = "numeric",
+    process_name = "character",
     process = "environment",
     data_path = "character",
     bookmarks = "environment"
@@ -55,16 +59,91 @@ read_monitor_data <- function(monitor) {
 }
 
 
+#' Find PIDs of a User's Processes by Name
+#'
+#' Only uses `ps::` and base functions so it can run in the callr background
+#' process.
+#'
+#' @param process_name Process name to match exactly.
+#' @param user Username whose processes are considered. Defaults to the user
+#'   running the current R session.
+#' @return Integer vector of matching PIDs (possibly empty).
+#' @noRd
+find_user_pids <- function(process_name, user = ps::ps_username()) {
+  # Filter here rather than with ps::ps(user = ), which warns when the user
+  # has no processes
+  procs <- ps::ps()
+  keep <- !is.na(procs$name) &
+    procs$name == process_name &
+    !is.na(procs$username) &
+    procs$username == user
+  procs$pid[keep]
+}
+
+#' Total Resident Memory of a Set of Processes
+#'
+#' Processes that have exited (or cannot be read) between being listed and
+#' being measured are skipped. Only uses `ps::` and base functions so it can
+#' run in the callr background process.
+#'
+#' @param pids Integer vector of PIDs.
+#' @return Summed RSS in bytes, or `NA_real_` if none of the processes could
+#'   be measured.
+#' @noRd
+total_rss <- function(pids) {
+  # ps::ps_handle() requires integer PIDs
+  rss <- vapply(
+    as.integer(pids),
+    function(p) {
+      tryCatch(
+        as.numeric(ps::ps_memory_info(ps::ps_handle(p))[["rss"]]),
+        error = function(e) NA_real_
+      )
+    },
+    numeric(1)
+  )
+  if (length(rss) == 0 || all(is.na(rss))) {
+    return(NA_real_)
+  }
+  sum(rss, na.rm = TRUE)
+}
+
+#' Detach a Function From Its Enclosing Environment
+#'
+#' callr serializes function arguments to the background process. A function
+#' whose environment is the package namespace would make the child load the
+#' installed copy of the package, so reset it to the global environment.
+#'
+#' @param f A function.
+#' @return `f` with its environment set to `globalenv()`.
+#' @noRd
+detach_env <- function(f) {
+  environment(f) <- globalenv()
+  f
+}
+
 #' Internal Background Monitor Function
 #'
-#' @param pid Target Process ID
+#' Polls memory usage until the target is gone. When `process_name` is given,
+#' the set of matching processes owned by the current user is refreshed on
+#' every poll and their RSS is summed, so processes started after monitoring
+#' began are included. Monitoring ends when no matching processes remain.
+#'
+#' @param pid Target Process ID (ignored when `process_name` is given)
+#' @param process_name Optional process name to monitor
 #' @param interval Polling interval
 #' @param data_path Output file path
+#' @param find_pids Function mapping a process name to PIDs
+#' @param measure_rss Function mapping PIDs to total RSS in bytes (`NA` when
+#'   none are running)
 #' @noRd
 monitor_bg_routine <- function(
   pid,
+  process_name = NULL,
   interval,
-  data_path
+  data_path,
+  find_pids = find_user_pids,
+  measure_rss = total_rss
 ) {
   write.csv(
     data.frame(
@@ -78,11 +157,11 @@ monitor_bg_routine <- function(
   while (running) {
     tryCatch(
       {
-        handle <- ps::ps_handle(pid)
-        if (!ps::ps_is_running(handle)) {
+        pids <- if (is.null(process_name)) pid else find_pids(process_name)
+        mem <- if (length(pids) == 0) NA_real_ else measure_rss(pids)
+        if (is.na(mem)) {
           running <- FALSE
         } else {
-          mem <- ps::ps_memory_info(handle)[["rss"]]
           mem_row <- data.frame(
             timestamp = as.numeric(Sys.time()),
             memory_bytes = mem
@@ -117,7 +196,10 @@ monitor_bg_routine <- function(
 #' Start Monitoring RAM
 #'
 #' @param pid Process ID to monitor. Defaults to current R session.
-#' @param process_name Optional process name. If provided, pid is ignored.
+#' @param process_name Optional process name. If provided, pid is ignored and
+#'   the RAM usage of all processes with this name owned by the current user
+#'   is summed. The set of matching processes is refreshed on every poll, and
+#'   monitoring ends when none remain.
 #' @param interval Polling interval in seconds. Default is 1.
 #' @param data_dir Directory to store the memory log. Default is tempdir().
 #'
@@ -130,26 +212,34 @@ start_monitoring <- function(
   interval = 1,
   data_dir = tempdir()
 ) {
-  if (is.null(pid) && is.null(process_name)) {
-    pid <- Sys.getpid()
-  } else if (!is.null(process_name)) {
-    procs <- ps::ps()
-    matches <- procs[procs$name == process_name, ]
-    if (nrow(matches) == 0) {
-      stop("Process not found")
+  if (!is.null(process_name)) {
+    if (!is.character(process_name) || length(process_name) != 1) {
+      stop("process_name must be a single character string.")
     }
-    pid <- matches$pid[1]
-  }
-
-  if (!ps::ps_is_running(ps::ps_handle(pid))) {
-    stop("Target PID is not running.")
+    user <- ps::ps_username()
+    if (length(find_user_pids(process_name, user = user)) == 0) {
+      stop(
+        "No processes named '", process_name, "' owned by user '", user,
+        "' were found."
+      )
+    }
+    pid <- NA_real_
+    target_label <- gsub("[^A-Za-z0-9._-]", "_", process_name)
+  } else {
+    if (is.null(pid)) {
+      pid <- Sys.getpid()
+    }
+    if (!ps::ps_is_running(ps::ps_handle(pid))) {
+      stop("Target PID is not running.")
+    }
+    target_label <- pid
   }
 
   ram_file_name <- paste0(
     "ram_monitor_",
     as.integer(Sys.time()),
     "_",
-    pid,
+    target_label,
     ".csv"
   )
   data_path <- file.path(
@@ -166,8 +256,11 @@ start_monitoring <- function(
     func = monitor_bg_routine,
     args = list(
       pid = pid,
+      process_name = process_name,
       interval = interval,
-      data_path = data_path
+      data_path = data_path,
+      find_pids = detach_env(find_user_pids),
+      measure_rss = detach_env(total_rss)
     )
   )
 
@@ -191,6 +284,7 @@ start_monitoring <- function(
 
   monitor <- RamMonitor(
     pid = as.numeric(pid),
+    process_name = if (is.null(process_name)) NA_character_ else process_name,
     process = env_px,
     data_path = data_path,
     bookmarks = bookmarks_env

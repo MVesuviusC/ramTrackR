@@ -14,7 +14,10 @@ start_monitoring(
 \arguments{
 \item{pid}{Process ID to monitor. Defaults to current R session.}
 
-\item{process_name}{Optional process name. If provided, pid is ignored.}
+\item{process_name}{Optional process name. If provided, pid is ignored and
+the RAM usage of all processes with this name owned by the current user
+is summed. The set of matching processes is refreshed on every poll, and
+monitoring ends when none remain.}
 
 \item{interval}{Polling interval in seconds. Default is 1.}
 
