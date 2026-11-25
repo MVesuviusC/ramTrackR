@@ -87,10 +87,11 @@ find_user_pids <- function(process_name, user = ps::ps_username()) {
 #' run in the callr background process.
 #'
 #' @param pids Integer vector of PIDs.
-#' @return Summed RSS in bytes, or `NA_real_` if none of the processes could
-#'   be measured.
+#' @param if_none Value returned when none of the processes could be
+#'   measured (or `pids` is empty).
+#' @return Summed RSS in bytes, or `if_none`.
 #' @noRd
-total_rss <- function(pids) {
+total_rss <- function(pids, if_none = NA_real_) {
   # ps::ps_handle() requires integer PIDs
   rss <- vapply(
     as.integer(pids),
@@ -103,7 +104,7 @@ total_rss <- function(pids) {
     numeric(1)
   )
   if (length(rss) == 0 || all(is.na(rss))) {
-    return(NA_real_)
+    return(if_none)
   }
   sum(rss, na.rm = TRUE)
 }
@@ -124,10 +125,12 @@ detach_env <- function(f) {
 
 #' Internal Background Monitor Function
 #'
-#' Polls memory usage until the target is gone. When `process_name` is given,
-#' the set of matching processes owned by the current user is refreshed on
-#' every poll and their RSS is summed, so processes started after monitoring
-#' began are included. Monitoring ends when no matching processes remain.
+#' When `process_name` is given, the set of matching processes owned by the
+#' current user is refreshed on every poll and their RSS is summed, so
+#' processes started after monitoring began are included. If none are running
+#' 0 bytes is recorded and polling continues until the monitor is stopped, so
+#' intermittently running programs are tracked. When monitoring a single
+#' `pid`, polling ends once that process exits, since a PID cannot come back.
 #' Polling always ends if the `parent_pid` session exits.
 #'
 #' @param pid Target Process ID (ignored when `process_name` is given)
@@ -137,8 +140,8 @@ detach_env <- function(f) {
 #' @param parent_pid Optional PID of the R session that started the monitor;
 #'   polling stops if it exits so an orphaned monitor does not run forever
 #' @param find_pids Function mapping a process name to PIDs
-#' @param measure_rss Function mapping PIDs to total RSS in bytes (`NA` when
-#'   none are running)
+#' @param measure_rss Function mapping PIDs to total RSS in bytes, with an
+#'   `if_none` argument giving the value returned when none are running
 #' @noRd
 monitor_bg_routine <- function(
   pid,
@@ -170,8 +173,14 @@ monitor_bg_routine <- function(
   while (running) {
     tryCatch(
       {
-        pids <- if (is.null(process_name)) pid else find_pids(process_name)
-        mem <- if (length(pids) == 0) NA_real_ else measure_rss(pids)
+        # A single PID that is gone gives NA and ends polling; in name mode
+        # "nothing running" is recorded as 0 and polling continues
+        if (is.null(process_name)) {
+          mem <- measure_rss(pid)
+        } else {
+          pids <- find_pids(process_name)
+          mem <- measure_rss(pids, if_none = 0)
+        }
         parent_alive <- is.null(parent) || ps::ps_is_running(parent)
         running <- parent_alive && !is.na(mem)
         if (running) {
@@ -208,11 +217,14 @@ monitor_bg_routine <- function(
 
 #' Start Monitoring RAM
 #'
-#' @param pid Process ID to monitor. Defaults to current R session.
+#' @param pid Process ID to monitor. Defaults to current R session. Monitoring
+#'   of a single PID ends automatically when that process exits.
 #' @param process_name Optional process name. If provided, pid is ignored and
 #'   the RAM usage of all processes with this name owned by the current user
-#'   is summed. The set of matching processes is refreshed on every poll, and
-#'   monitoring ends when none remain.
+#'   is summed. The set of matching processes is refreshed on every poll.
+#'   When none are running 0 bytes is recorded, and monitoring continues until
+#'   [stop_monitoring()] is called, so programs that run intermittently are
+#'   still tracked.
 #' @param interval Polling interval in seconds. Default is 1.
 #' @param data_dir Directory to store the memory log. Default is tempdir().
 #'

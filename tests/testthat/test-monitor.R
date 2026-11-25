@@ -95,6 +95,8 @@ test_that("total_rss sums processes and skips ones that are gone", {
   # A PID that does not exist is skipped rather than failing
   expect_true(is.na(total_rss(999999)))
   expect_true(is.na(total_rss(integer(0))))
+  expect_equal(total_rss(integer(0), if_none = 0), 0)
+  expect_equal(total_rss(999999, if_none = 0), 0)
   expect_true(!is.na(total_rss(c(Sys.getpid(), 999999))))
 
   # Summing two live processes is larger than either one alone
@@ -111,15 +113,22 @@ test_that("monitor_bg_routine sums all matches and re-scans each poll", {
   data_path <- tempfile(fileext = ".csv")
   on.exit(unlink(data_path), add = TRUE)
 
-  # Simulate a process set that changes over time and then disappears
-  scans <- list(c(1L, 2L), c(1L, 2L, 3L), 3L, integer(0))
+  on.exit(unlink(sub("\\.csv$", ".log", data_path)), add = TRUE)
+
+  # Simulate an intermittent program: the process set changes, disappears,
+  # then comes back. Monitoring must not stop while nothing is running.
+  scans <- list(c(1L, 2L), c(1L, 2L, 3L), integer(0), integer(0), 3L)
   i <- 0
   fake_find <- function(process_name) {
     expect_equal(process_name, "fake_proc")
     i <<- i + 1
+    # Name mode only ends when stopped externally; simulate that with an error
+    if (i > length(scans)) stop("simulated stop")
     scans[[i]]
   }
-  fake_rss <- function(pids) 100 * length(pids)
+  fake_rss <- function(pids, if_none = NA_real_) {
+    if (length(pids) == 0) if_none else 100 * length(pids)
+  }
 
   monitor_bg_routine(
     pid = NA_real_,
@@ -131,20 +140,31 @@ test_that("monitor_bg_routine sums all matches and re-scans each poll", {
   )
 
   ram_data <- read.csv(data_path)
-  expect_equal(ram_data$memory_bytes, c(200, 300, 100))
-  expect_equal(i, 4)
+  expect_equal(ram_data$memory_bytes, c(200, 300, 0, 0, 100))
+  expect_equal(i, length(scans) + 1)
 })
 
-test_that("monitor_bg_routine stops when a single PID is gone", {
+test_that("monitor_bg_routine records 0 when all matches exit mid-poll", {
   data_path <- tempfile(fileext = ".csv")
   on.exit(unlink(data_path), add = TRUE)
+  on.exit(unlink(sub("\\.csv$", ".log", data_path)), add = TRUE)
+
+  i <- 0
+  fake_find <- function(process_name) {
+    i <<- i + 1
+    if (i > 1) stop("simulated stop")
+    1L
+  }
 
   monitor_bg_routine(
-    pid = 999999,
+    pid = NA_real_,
+    process_name = "fake_proc",
     interval = 0,
-    data_path = data_path
+    data_path = data_path,
+    find_pids = fake_find,
+    measure_rss = function(pids, if_none = NA_real_) if_none
   )
-  expect_equal(nrow(read.csv(data_path)), 0)
+  expect_equal(read.csv(data_path)$memory_bytes, 0)
 })
 
 test_that("monitor_bg_routine stops when the parent session exits", {
@@ -162,7 +182,7 @@ test_that("monitor_bg_routine stops when the parent session exits", {
     data_path = data_path,
     parent_pid = parent$get_pid(),
     find_pids = function(process_name) 1L,
-    measure_rss = function(pids) 100
+    measure_rss = function(pids, if_none = NA_real_) 100
   )
   # Returned on its own after the "parent" exited, not via an error
   expect_lt(as.numeric(difftime(Sys.time(), start, units = "secs")), 10)
@@ -177,7 +197,19 @@ test_that("monitor_bg_routine stops when the parent session exits", {
     data_path = data_path,
     parent_pid = 999999,
     find_pids = function(process_name) 1L,
-    measure_rss = function(pids) 100
+    measure_rss = function(pids, if_none = NA_real_) 100
+  )
+  expect_equal(nrow(read.csv(data_path)), 0)
+})
+
+test_that("monitor_bg_routine stops when a single PID is gone", {
+  data_path <- tempfile(fileext = ".csv")
+  on.exit(unlink(data_path), add = TRUE)
+
+  monitor_bg_routine(
+    pid = 999999,
+    interval = 0,
+    data_path = data_path
   )
   expect_equal(nrow(read.csv(data_path)), 0)
 })
@@ -217,8 +249,14 @@ test_that("start_monitoring by process_name sums all matching processes", {
   # Both processes are counted, not just the first match
   expect_gt(get_max_ram_usage(monitor) * 1024^3, single_rss * 1.5)
 
-  # Monitoring ends on its own once every matching process has exited
+  # Once every matching process has exited, monitoring keeps going and
+  # records 0 until the user stops it
   Sys.sleep(5)
+  expect_true(monitor@process$px$is_alive())
+  expect_equal(get_current_ram_usage(monitor), 0)
+
+  stop_monitoring(monitor)
+  Sys.sleep(0.5)
   expect_false(monitor@process$px$is_alive())
 })
 

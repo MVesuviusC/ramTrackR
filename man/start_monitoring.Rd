@@ -12,12 +12,15 @@ start_monitoring(
 )
 }
 \arguments{
-\item{pid}{Process ID to monitor. Defaults to current R session.}
+\item{pid}{Process ID to monitor. Defaults to current R session. Monitoring
+of a single PID ends automatically when that process exits.}
 
 \item{process_name}{Optional process name. If provided, pid is ignored and
 the RAM usage of all processes with this name owned by the current user
-is summed. The set of matching processes is refreshed on every poll, and
-monitoring ends when none remain.}
+is summed. The set of matching processes is refreshed on every poll.
+When none are running 0 bytes is recorded, and monitoring continues until
+\code{\link[=stop_monitoring]{stop_monitoring()}} is called, so programs that run intermittently are
+still tracked.}
 
 \item{interval}{Polling interval in seconds. Default is 1.}
 
