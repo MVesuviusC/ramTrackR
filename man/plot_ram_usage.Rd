@@ -10,7 +10,8 @@ plot_ram_usage(
   line_size = 1.5,
   line_color = "black",
   font_size_title = 16,
-  font_size_axis = 14
+  font_size_axis = 14,
+  bookmark_fontsize = 10
 )
 
 \S4method{plot_ram_usage}{RamMonitor}(
@@ -18,7 +19,8 @@ plot_ram_usage(
   line_size = 1.5,
   line_color = "black",
   font_size_title = 16,
-  font_size_axis = 14
+  font_size_axis = 14,
+  bookmark_fontsize = 10
 )
 }
 \arguments{
@@ -31,6 +33,9 @@ plot_ram_usage(
 \item{font_size_title}{Numeric. Font size for the plot title (default: 16).}
 
 \item{font_size_axis}{Numeric. Font size for the axis labels (default: 14).}
+
+\item{bookmark_fontsize}{Numeric. Font size for the bookmark labels
+(default: 10).}
 }
 \value{
 A ggplot2 object

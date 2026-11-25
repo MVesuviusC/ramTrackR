@@ -5,6 +5,8 @@
 #' @param line_color Character. Color of the RAM usage line (default: "black").
 #' @param font_size_title Numeric. Font size for the plot title (default: 16).
 #' @param font_size_axis Numeric. Font size for the axis labels (default: 14).
+#' @param bookmark_fontsize Numeric. Font size for the bookmark labels
+#'   (default: 10).
 #' @return A ggplot2 object
 #' @export
 #' @import ggplot2
@@ -15,7 +17,8 @@ setGeneric(
     line_size = 1.5,
     line_color = "black",
     font_size_title = 16,
-    font_size_axis = 14
+    font_size_axis = 14,
+    bookmark_fontsize = 10
   ) {
     standardGeneric("plot_ram_usage")
   }
@@ -31,7 +34,8 @@ setMethod(
     line_size = 1.5,
     line_color = "black",
     font_size_title = 16,
-    font_size_axis = 14
+    font_size_axis = 14,
+    bookmark_fontsize = 10
   ) {
     ram_data <- read_monitor_data(monitor)
     if (nrow(ram_data) == 0) {
@@ -103,6 +107,7 @@ setMethod(
             y = max(ram_data$memory_gb, na.rm = TRUE),
             label = label
           ),
+          size = bookmark_fontsize,
           angle = 90,
           vjust = -0.5,
           hjust = 1,
