@@ -19,8 +19,9 @@ of a single PID ends automatically when that process exits.}
 the RAM usage of all processes with this name owned by the current user
 is summed. The set of matching processes is refreshed on every poll.
 When none are running 0 bytes is recorded, and monitoring continues until
-\code{\link[=stop_monitoring]{stop_monitoring()}} is called, so programs that run intermittently are
-still tracked.}
+\code{\link[=stop_monitoring]{stop_monitoring()}} is called, so programs that run intermittently or
+have not started yet are still tracked. A warning is given if no
+matching process is running at the start.}
 
 \item{interval}{Polling interval in seconds. Default is 1.}
 

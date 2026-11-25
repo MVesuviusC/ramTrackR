@@ -223,8 +223,9 @@ monitor_bg_routine <- function(
 #'   the RAM usage of all processes with this name owned by the current user
 #'   is summed. The set of matching processes is refreshed on every poll.
 #'   When none are running 0 bytes is recorded, and monitoring continues until
-#'   [stop_monitoring()] is called, so programs that run intermittently are
-#'   still tracked.
+#'   [stop_monitoring()] is called, so programs that run intermittently or
+#'   have not started yet are still tracked. A warning is given if no
+#'   matching process is running at the start.
 #' @param interval Polling interval in seconds. Default is 1.
 #' @param data_dir Directory to store the memory log. Default is tempdir().
 #'
@@ -243,9 +244,9 @@ start_monitoring <- function(
     }
     user <- ps::ps_username()
     if (length(find_user_pids(process_name, user = user)) == 0) {
-      stop(
+      warning(
         "No processes named '", process_name, "' owned by user '", user,
-        "' were found."
+        "' are running yet; recording 0 bytes until one starts."
       )
     }
     pid <- NA_real_

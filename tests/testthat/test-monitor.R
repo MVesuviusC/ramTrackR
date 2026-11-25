@@ -33,8 +33,13 @@ test_that("RamMonitor edge cases handle errors gracefully", {
   # Invalid PID
   expect_error(start_monitoring(pid = 999999))
   
-  # Invalid process name
-  expect_error(start_monitoring(process_name = "non_existent_process_xyz"))
+  # A process name with no running matches warns but still monitors
+  expect_warning(
+    no_match <- start_monitoring(process_name = "non_existent_process_xyz"),
+    "are running yet"
+  )
+  expect_true(no_match@process$px$is_alive())
+  stop_monitoring(no_match, cleanup = TRUE)
   
   # Empty/Missing data handling
   monitor <- start_monitoring(interval = 0.5)
