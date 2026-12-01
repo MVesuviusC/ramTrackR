@@ -4,14 +4,14 @@ test_that("RamMonitor core functionality works", {
   expect_s4_class(monitor, "RamMonitor")
   
   # Wait for a poll
-  Sys.sleep(1)
-  
+  expect_true(wait_for_rows(monitor))
+
   # Bookmark
   bookmark_time(monitor, "test_alloc")
   expect_true("test_alloc" %in% names(monitor@bookmarks))
-  
-  # Check memory info
-  Sys.sleep(2)
+
+  # Check memory info after a couple more polls
+  expect_true(wait_for_rows(monitor, n = nrow(get_ram_data(monitor)) + 2))
   cur_ram <- get_current_ram_usage(monitor)
   expect_true(is.numeric(cur_ram))
   
@@ -25,8 +25,7 @@ test_that("RamMonitor core functionality works", {
   
   # Stop monitoring
   stop_monitoring(monitor)
-  Sys.sleep(0.5)
-  expect_false(monitor@process$px$is_alive())
+  expect_true(wait_for_exit(monitor))
 })
 
 test_that("RamMonitor edge cases handle errors gracefully", {
@@ -57,9 +56,9 @@ test_that("RamMonitor edge cases handle errors gracefully", {
   
   # Cleanup option
   monitor2 <- start_monitoring(interval = 0.5)
-  Sys.sleep(3)
   data_path <- monitor2@data_path
-  expect_true(file.exists(data_path))
+  # The background process creates the file once it has started
+  expect_true(wait_until(function() file.exists(data_path)))
   stop_monitoring(monitor2, cleanup = TRUE)
   expect_false(file.exists(data_path))
 })
@@ -219,30 +218,18 @@ test_that("monitor_bg_routine stops when a single PID is gone", {
   expect_equal(nrow(read.csv(data_path)), 0)
 })
 
-test_that("start_monitoring by process_name sums all matching processes", {
-  skip_on_cran()
-  skip_on_os("windows")
-  sleep_bin <- Sys.which("sleep")
-  skip_if(!nzchar(sleep_bin), "sleep binary not available")
+# Shared body for the process-name tests; `use_script` is passed on to
+# start_named_processes()
+check_process_name_monitoring <- function(use_script = NA) {
+  # Run the targets far longer than the test needs and kill them ourselves,
+  # so the test does not race against how quickly the monitor starts
+  targets <- start_named_processes(n = 2, use_script = use_script)
+  on.exit(targets$kill(), add = TRUE)
+  proc_name <- targets$name
 
-  # Copy sleep under a unique name (<= 15 chars, the Linux comm limit) so no
-  # unrelated processes match
-  proc_name <- paste0(
-    "rtk",
-    paste(sample(c(letters, 0:9), 8, replace = TRUE), collapse = "")
-  )
-  bin_dir <- tempfile("rtk_bin")
-  dir.create(bin_dir)
-  on.exit(unlink(bin_dir, recursive = TRUE), add = TRUE)
-  proc_bin <- file.path(bin_dir, proc_name)
-  file.copy(sleep_bin, proc_bin)
-  Sys.chmod(proc_bin, "755")
-
-  system2(proc_bin, "5", wait = FALSE)
-  system2(proc_bin, "5", wait = FALSE)
-  Sys.sleep(0.5)
+  expect_true(wait_until(function() length(find_user_pids(proc_name)) == 2))
   pids <- find_user_pids(proc_name)
-  expect_length(pids, 2)
+  skip_if(length(pids) != 2, "test processes did not start")
   single_rss <- min(vapply(pids, total_rss, numeric(1)))
 
   monitor <- start_monitoring(process_name = proc_name, interval = 0.25)
@@ -250,19 +237,34 @@ test_that("start_monitoring by process_name sums all matching processes", {
   expect_true(is.na(monitor@pid))
   expect_equal(monitor@process_name, proc_name)
 
-  Sys.sleep(1.5)
   # Both processes are counted, not just the first match
+  expect_true(wait_for_rows(monitor))
   expect_gt(get_max_ram_usage(monitor) * 1024^3, single_rss * 1.5)
 
   # Once every matching process has exited, monitoring keeps going and
   # records 0 until the user stops it
-  Sys.sleep(5)
+  targets$kill()
+  expect_true(wait_until(function() isTRUE(get_current_ram_usage(monitor) == 0)))
+  n_rows <- nrow(get_ram_data(monitor))
+  expect_true(wait_for_rows(monitor, n = n_rows + 2))
   expect_true(monitor@process$px$is_alive())
-  expect_equal(get_current_ram_usage(monitor), 0)
 
   stop_monitoring(monitor)
-  Sys.sleep(0.5)
-  expect_false(monitor@process$px$is_alive())
+  expect_true(wait_for_exit(monitor))
+}
+
+test_that("start_monitoring by process_name sums all matching processes", {
+  skip_on_cran()
+  skip_on_os("windows")
+  check_process_name_monitoring()
+})
+
+test_that("process_name monitoring works for script processes", {
+  # Exercises the fallback used where `sleep` is a multicall binary. Only
+  # Linux names a script's process after the script file.
+  skip_on_cran()
+  skip_on_os(c("windows", "mac", "solaris"))
+  check_process_name_monitoring(use_script = TRUE)
 })
 
 test_that("start_monitoring by pid records pid and NA process_name", {
@@ -276,6 +278,6 @@ test_that("start_monitoring by pid records pid and NA process_name", {
 test_that("start_monitoring accepts a non-integer numeric pid", {
   monitor <- start_monitoring(pid = as.numeric(Sys.getpid()), interval = 0.25)
   on.exit(stop_monitoring(monitor, cleanup = TRUE), add = TRUE)
-  Sys.sleep(1)
-  expect_true(get_current_ram_usage(monitor) > 0)
+  expect_true(wait_for_rows(monitor))
+  expect_gt(get_current_ram_usage(monitor), 0)
 })
