@@ -1,6 +1,6 @@
 Package: ramTrackR
 Title: Monitor RAM Usage Over Time
-Version: 0.3.0
+Version: 0.3.1
 Authors@R: 
     person(
         given = "Matthew",
